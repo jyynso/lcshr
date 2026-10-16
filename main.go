@@ -1,7 +1,7 @@
 package main
 
 import (
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"flag"
 	"html/template"
@@ -32,6 +32,9 @@ type Breadcrumb struct {
 
 //go:embed tmplt.html
 var tmpltHTML string
+
+//go:embed _assets/style.css _assets/script.js
+var assetFS embed.FS
 
 var tmpl = template.Must(template.New("index").Funcs(template.FuncMap{
 	"urlenc": url.PathEscape,
@@ -161,6 +164,7 @@ func main() {
 
 	absDir, _ := filepath.Abs(*dir)
 	http.HandleFunc("/", handler(absDir))
+	http.Handle("/_assets/", http.FileServer(http.FS(assetFS)))
 	http.HandleFunc("/thumbs/", thumbHandler(absDir, filepath.Join(absDir, ".thumbs")))
 
 	addr := "0.0.0.0:" + *port
