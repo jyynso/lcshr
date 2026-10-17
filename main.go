@@ -6,6 +6,7 @@ import (
 	"flag"
 	"html/template"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -157,6 +158,19 @@ func thumbHandler(root, thumbDir string) http.HandlerFunc {
 	}
 }
 
+func lanIPs() []string {
+	var ips []string
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if ipn, ok := a.(*net.IPNet); ok && !ipn.IP.IsLoopback() {
+			if ip4 := ipn.IP.To4(); ip4 != nil {
+				ips = append(ips, ip4.String())
+			}
+		}
+	}
+	return ips
+}
+
 func main() {
 	dir := flag.String("dir", ".", "folder to serve")
 	port := flag.String("port", "8080", "port to listen on")
@@ -168,6 +182,10 @@ func main() {
 	http.HandleFunc("/thumbs/", thumbHandler(absDir, filepath.Join(absDir, ".thumbs")))
 
 	addr := "0.0.0.0:" + *port
-	log.Printf("Serving %s at http://%s", absDir, addr)
+	log.Printf("Serving %s", absDir)
+	log.Printf("Local:   http://localhost:%s", *port)
+	for _, ip := range lanIPs() {
+		log.Printf("Network: http://%s:%s", ip, *port)
+	}
 	log.Fatal(http.ListenAndServe(addr, nil))
 }
