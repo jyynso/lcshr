@@ -162,8 +162,12 @@ func handler(root string, showHidden bool) http.HandlerFunc {
 			}
 		}
 
+		title := filepath.Base(root)
+		if title == `\` || title == "/" {
+			title = root
+		}
 		tmpl.Execute(w, map[string]interface{}{
-			"Title":       filepath.Base(root),
+			"Title":       title,
 			"Files":       files,
 			"Sort":        sortBy,
 			"ItemsJSON":   template.JS(itemsJSON),
