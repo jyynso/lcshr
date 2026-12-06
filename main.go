@@ -71,6 +71,10 @@ func handler(root string, showHidden bool) http.HandlerFunc {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		if strings.Contains(r.URL.Path, `\`) {
+			http.NotFound(w, r)
+			return
+		}
 		if !showHidden && hidden(r.URL.Path) {
 			http.NotFound(w, r)
 			return
