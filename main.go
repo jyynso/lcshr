@@ -118,17 +118,6 @@ func handler(root string, showHidden bool) http.HandlerFunc {
 			})
 		}
 
-		var lightboxItems []map[string]interface{}
-		for _, f := range files {
-			if f.IsImage || f.IsVideo {
-				lightboxItems = append(lightboxItems, map[string]interface{}{
-					"name":  f.Name,
-					"video": f.IsVideo,
-				})
-			}
-		}
-		itemsJSON, _ := json.Marshal(lightboxItems)
-
 		sortBy := r.URL.Query().Get("sort")
 		switch sortBy {
 		case "size":
@@ -144,6 +133,19 @@ func handler(root string, showHidden bool) http.HandlerFunc {
 				return files[i].Name < files[j].Name
 			})
 		}
+
+		sort.SliceStable(files, func(i, j int) bool { return files[i].IsDir && !files[j].IsDir })
+
+		var lightboxItems []map[string]interface{}
+		for _, f := range files {
+			if f.IsImage || f.IsVideo {
+				lightboxItems = append(lightboxItems, map[string]interface{}{
+					"name":  f.Name,
+					"video": f.IsVideo,
+				})
+			}
+		}
+		itemsJSON, _ := json.Marshal(lightboxItems)
 
 		urlPath := strings.Trim(r.URL.Path, "/")
 		var crumbs []Breadcrumb
@@ -179,8 +181,11 @@ func thumbHandler(root, thumbDir string) http.HandlerFunc {
 			thumbSem <- struct{}{}
 			defer func() { <-thumbSem }()
 
-			cmd := exec.Command("ffmpeg", "-ss", "00:00:01", "-i", videoPath,
-				"-frames:v", "1", "-vf", "scale=320:-1", "-y", thumbPath)
+			args := []string{"-i", videoPath, "-frames:v", "1", "-vf", "scale=320:-1", "-y", thumbPath}
+			if !imageExts[strings.ToLower(filepath.Ext(videoPath))] {
+				args = append([]string{"-ss", "00:00:01"}, args...) // seek only for video
+			}
+			cmd := exec.Command("ffmpeg", args...)
 			out, err := cmd.CombinedOutput()
 			if err != nil {
 				log.Printf("ffmpeg failed for %s: %v\n%s", videoPath, err, out)
@@ -188,6 +193,7 @@ func thumbHandler(root, thumbDir string) http.HandlerFunc {
 				return
 			}
 		}
+		w.Header().Set("Cache-Control", "public, max-age=86400")
 		http.ServeFile(w, r, thumbPath)
 	}
 }

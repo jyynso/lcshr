@@ -1,88 +1,100 @@
-let currentIndex = 0;
-  let zoomed = false;
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const root = document.documentElement;
+  const main = document.querySelector('main');
+  const lb = $('lightbox'), img = $('lb-img'), vid = $('lb-vid');
+  let i = 0, z = 1, sx = null;
 
-  const lbImg = document.getElementById('lightbox-img');
-  lbImg.addEventListener('dblclick', () => {
-    zoomed = !zoomed;
-    lbImg.classList.toggle('zoomed', zoomed);
-  });
-  lbImg.addEventListener('wheel', (e) => {
+  // theme (icon swaps in CSS)
+  $('theme').onclick = () => {
+    const t = root.dataset.theme === 'light' ? 'dark' : 'light';
+    root.dataset.theme = t;
+    try { localStorage.setItem('theme', t); } catch (e) {}
+  };
+
+  // show the current folder at the end of long breadcrumbs
+  const crumbs = document.querySelector('.crumbs');
+  crumbs.scrollLeft = crumbs.scrollWidth;
+
+  // open lightbox (plain links still work with ctrl/cmd/shift-click)
+  main.addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-n]');
+    if (!a || e.ctrlKey || e.metaKey || e.shiftKey) return;
     e.preventDefault();
-    const scale = e.deltaY < 0 ? 1.1 : 0.9;
-    const current = lbImg.style.transform.match(/scale\(([\d.]+)\)/);
-    const newScale = Math.max(1, (current ? parseFloat(current[1]) : 1) * scale);
-    lbImg.style.transform = 'scale(' + newScale + ')';
+    i = items.findIndex((m) => m.name === a.dataset.n);
+    lb.classList.add('open');
+    root.classList.add('lb-open');
+    show();
+    lb.querySelector('.lb-close').focus();
   });
 
-  function applyTheme(theme) {
-    document.documentElement.setAttribute('data-theme', theme);
-    document.getElementById('theme-toggle').textContent = theme === 'light' ? "Switch to Dark" : "Switch to light";
-  }
-  function toggleTheme() {
-    const current = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
-    const next = current === 'light' ? 'dark' : 'light';
-    localStorage.setItem('theme', next);
-    applyTheme(next);
-  }
-  applyTheme(localStorage.getItem('theme') || 'dark');
-  
-  function openLightbox(name) {
-    currentIndex = items.findIndex(i => i.name === name);
-    updateImage();
-    document.getElementById('lightbox').classList.add('open');
-		document.body.classList.add('lightbox-open');
-  }
-  function closeLightbox() {
-    document.getElementById('lightbox').classList.remove('open');
-    document.getElementById('lightbox-video').pause();
-		document.body.classList.remove('lightbox-open');
+  function close() {
+    lb.classList.remove('open');
+    root.classList.remove('lb-open');
+    // free decoded image / video buffers
+    vid.pause(); vid.removeAttribute('src'); vid.load();
+    img.removeAttribute('src');
+    // focus the tile last viewed so the grid scrolls to it
+    const name = items[i].name;
+    [...main.querySelectorAll('a[data-n]')].find((t) => t.dataset.n === name)?.focus();
   }
 
-  function resetZoom() {
-    zoomed = false;
-    lbImg.classList.remove('zoomed');
-    lbImg.style.transform = '';
-  }
-
-  function updateImage() {
-    const item = items[currentIndex];
-    const vid = document.getElementById('lightbox-video');
-    resetZoom();
-    vid.pause();
-    vid.removeAttribute('src');
-    vid.load();
-    if (item.video) {
-      lbImg.style.display = 'none';
-      vid.style.display = 'block';
-      vid.src = encodeURIComponent(item.name);
+  function show() {
+    const m = items[i];
+    z = 1; img.style.transform = ''; img.classList.remove('zoomed');
+    vid.pause(); vid.removeAttribute('src'); vid.load();
+    if (m.video) {
+      img.hidden = true; img.removeAttribute('src');
+      vid.hidden = false; vid.src = encodeURIComponent(m.name);
       vid.play().catch(() => {});
     } else {
-      vid.style.display = 'none';
-      lbImg.style.display = 'block';
-      lbImg.src = encodeURIComponent(item.name);
+      vid.hidden = true;
+      img.hidden = false; img.src = encodeURIComponent(m.name);
     }
-    document.getElementById('lightbox-name').textContent = item.name;
+    $('lb-name').textContent = m.name;
+    $('lb-count').textContent = (i + 1) + ' / ' + items.length;
+    const n = items[(i + 1) % items.length];
+    if (!n.video) new Image().src = encodeURIComponent(n.name); // preload next only
   }
 
-  function navigate(dir) {
-    currentIndex = (currentIndex + dir + items.length) % items.length;
-    updateImage();
-  }
+  const go = (d) => { i = (i + d + items.length) % items.length; show(); };
+
+  lb.addEventListener('click', (e) => {
+    const a = e.target.closest('[data-a]')?.dataset.a;
+    if (a === 'close' || e.target === lb) close();
+    else if (a) go(a === 'next' ? 1 : -1);
+  });
 
   document.addEventListener('keydown', (e) => {
-    if (!document.getElementById('lightbox').classList.contains('open')) return;
-    if (e.key === 'ArrowRight') navigate(1);
-    if (e.key === 'ArrowLeft') navigate(-1);
-    if (e.key === 'Escape') closeLightbox();
+    if (!lb.classList.contains('open')) return;
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowRight') go(1);
+    else if (e.key === 'ArrowLeft') go(-1);
   });
 
-  let touchStartX = 0;
-  const lb = document.getElementById('lightbox');
+  // zoom toward the cursor (dblclick or wheel)
+  function zoom(s, e) {
+    if (z === 1 && s > 1) {
+      const r = img.getBoundingClientRect();
+      img.style.transformOrigin = (e.clientX - r.left) + 'px ' + (e.clientY - r.top) + 'px';
+    }
+    z = Math.min(6, Math.max(1, s));
+    img.style.transform = z > 1 ? 'scale(' + z + ')' : '';
+    img.classList.toggle('zoomed', z > 1);
+  }
+  img.addEventListener('dblclick', (e) => zoom(z > 1 ? 1 : 2.5, e));
+  img.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    zoom(z * (e.deltaY < 0 ? 1.15 : 1 / 1.15), e);
+  }, { passive: false });
+
+  // swipe to navigate (off while zoomed, on video, or multi-touch)
   lb.addEventListener('touchstart', (e) => {
-    touchStartX = e.target.closest('video') ? null : e.changedTouches[0].screenX;
-  });
+    sx = (e.target.closest('video') || z > 1 || e.touches.length > 1) ? null : e.changedTouches[0].clientX;
+  }, { passive: true });
   lb.addEventListener('touchend', (e) => {
-    if (touchStartX === null) return;
-    const dx = e.changedTouches[0].screenX - touchStartX;
-    if (Math.abs(dx) > 50) navigate(dx < 0 ? 1 : -1);
-  });
+    if (sx === null) return;
+    const dx = e.changedTouches[0].clientX - sx;
+    if (Math.abs(dx) > 50) go(dx < 0 ? 1 : -1);
+  }, { passive: true });
+})();
