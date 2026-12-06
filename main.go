@@ -84,6 +84,25 @@ func handler(root string) http.HandlerFunc {
 			})
 		}
 
+		sortBy := r.URL.Query().Get("sort")
+		sort.SliceStable(files, func(i, j int) bool {
+			a, b := files[i], files[j]
+			if a.IsDir != b.IsDir {
+				return a.IsDir
+			}
+			switch sortBy {
+			case "size":
+				if a.Size != b.Size {
+					return a.Size > b.Size
+				}
+			case "date":
+				if !a.ModTime.Equal(b.ModTime) {
+					return a.ModTime.After(b.ModTime)
+				}
+			}
+			return strings.ToLower(a.Name) < strings.ToLower(b.Name)
+		})
+
 		var lightboxItems []map[string]interface{}
 		for _, f := range files {
 			if f.IsImage || f.IsVideo {
@@ -94,22 +113,6 @@ func handler(root string) http.HandlerFunc {
 			}
 		}
 		itemsJSON, _ := json.Marshal(lightboxItems)
-
-		sortBy := r.URL.Query().Get("sort")
-		switch sortBy {
-		case "size":
-			sort.Slice(files, func(i, j int) bool {
-				return (files[i].Size > files[j].Size)
-			})
-		case "date":
-			sort.Slice(files, func(i, j int) bool {
-				return files[i].ModTime.After(files[j].ModTime)
-			})
-		default:
-			sort.Slice(files, func(i, j int) bool {
-				return files[i].Name < files[j].Name
-			})
-		}
 
 		urlPath := strings.Trim(r.URL.Path, "/")
 		var crumbs []Breadcrumb
