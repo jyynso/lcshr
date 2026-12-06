@@ -64,7 +64,7 @@ func hidden(p string) bool {
 }
 
 func handler(root string, showHidden bool) http.HandlerFunc {
-	fs := http.FileServer(http.Dir(root))
+	static := http.FileServer(http.Dir(root))
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -88,7 +88,7 @@ func handler(root string, showHidden bool) http.HandlerFunc {
 			return
 		}
 		if !info.IsDir() {
-			fs.ServeHTTP(w, r)
+			static.ServeHTTP(w, r)
 			return
 		}
 
