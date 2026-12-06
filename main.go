@@ -1,16 +1,19 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"flag"
 	"html/template"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -51,12 +54,25 @@ var videoExts = map[string]bool{
 
 var thumbSem = make(chan struct{}, 4)
 
-func handler(root string) http.HandlerFunc {
+func hidden(p string) bool {
+	for _, s := range strings.Split(p, "/") {
+		if len(s) > 1 && s[0] == '.' && s != ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func handler(root string, showHidden bool) http.HandlerFunc {
 	fs := http.FileServer(http.Dir(root))
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !showHidden && hidden(r.URL.Path) {
+			http.NotFound(w, r)
 			return
 		}
 		reqPath := filepath.Join(root, filepath.Clean(r.URL.Path))
@@ -84,6 +100,9 @@ func handler(root string) http.HandlerFunc {
 
 		var files []FileEntry
 		for _, e := range entries {
+			if !showHidden && strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
 			ext := strings.ToLower(filepath.Ext(e.Name()))
 			info, err := e.Info()
 			if err != nil {
@@ -150,7 +169,7 @@ func handler(root string) http.HandlerFunc {
 
 func thumbHandler(root, thumbDir string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		name := strings.TrimPrefix(r.URL.Path, "/thumbs/")
+		name := strings.TrimPrefix(r.URL.Path, "/__lcshr/thumbs/")
 		videoPath := filepath.Join(root, strings.TrimSuffix(name, ".jpg"))
 		thumbPath := filepath.Join(thumbDir, name)
 
@@ -189,12 +208,19 @@ func lanIPs() []string {
 func main() {
 	dir := flag.String("dir", ".", "folder to serve")
 	port := flag.String("port", "8080", "port to listen on")
+	showHidden := flag.Bool("hidden", false, "show dotfiles and dot-folders")
 	flag.Parse()
 
 	absDir, _ := filepath.Abs(*dir)
-	http.HandleFunc("/", handler(absDir))
-	http.Handle("/_assets/", http.FileServer(http.FS(assetFS)))
-	http.HandleFunc("/thumbs/", thumbHandler(absDir, filepath.Join(absDir, ".thumbs")))
+	assetsSub, err := fs.Sub(assetFS, "_assets")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", handler(absDir, *showHidden))
+	mux.Handle("/__lcshr/assets/", http.StripPrefix("/__lcshr/assets/", http.FileServer(http.FS(assetsSub))))
+	mux.HandleFunc("/__lcshr/thumbs/", thumbHandler(absDir, filepath.Join(absDir, ".thumbs")))
 
 	addr := "0.0.0.0:" + *port
 	log.Printf("Serving %s", absDir)
@@ -202,5 +228,20 @@ func main() {
 	for _, ip := range lanIPs() {
 		log.Printf("Network: http://%s:%s", ip, *port)
 	}
-	log.Fatal(http.ListenAndServe(addr, nil))
+
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		srv.Shutdown(context.Background())
+	}()
+	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
 }
