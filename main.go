@@ -130,7 +130,7 @@ func handler(root string, showHidden bool) http.HandlerFunc {
 			})
 		default:
 			sort.Slice(files, func(i, j int) bool {
-				return files[i].Name < files[j].Name
+				return strings.ToLower(files[i].Name) < strings.ToLower(files[j].Name)
 			})
 		}
 
