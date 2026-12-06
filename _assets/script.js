@@ -1,4 +1,4 @@
-  let currentIndex = 0;
+let currentIndex = 0;
   let zoomed = false;
 
   const lbImg = document.getElementById('lightbox-img');
@@ -16,7 +16,7 @@
 
   function applyTheme(theme) {
     document.documentElement.setAttribute('data-theme', theme);
-    document.getElementById('theme-toggle').innerHTML = theme === 'light' ? "Switch to Dark" : "Switch to light";
+    document.getElementById('theme-toggle').textContent = theme === 'light' ? "Switch to Dark" : "Switch to light";
   }
   function toggleTheme() {
     const current = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
@@ -38,20 +38,28 @@
 		document.body.classList.remove('lightbox-open');
   }
 
+  function resetZoom() {
+    zoomed = false;
+    lbImg.classList.remove('zoomed');
+    lbImg.style.transform = '';
+  }
+
   function updateImage() {
     const item = items[currentIndex];
-    const img = document.getElementById('lightbox-img');
     const vid = document.getElementById('lightbox-video');
+    resetZoom();
     vid.pause();
+    vid.removeAttribute('src');
+    vid.load();
     if (item.video) {
-      img.style.display = 'none';
+      lbImg.style.display = 'none';
       vid.style.display = 'block';
       vid.src = encodeURIComponent(item.name);
-      vid.play();
+      vid.play().catch(() => {});
     } else {
       vid.style.display = 'none';
-      img.style.display = 'block';
-      img.src = encodeURIComponent(item.name);
+      lbImg.style.display = 'block';
+      lbImg.src = encodeURIComponent(item.name);
     }
     document.getElementById('lightbox-name').textContent = item.name;
   }
@@ -71,9 +79,10 @@
   let touchStartX = 0;
   const lb = document.getElementById('lightbox');
   lb.addEventListener('touchstart', (e) => {
-    touchStartX = e.changedTouches[0].screenX;
+    touchStartX = e.target.closest('video') ? null : e.changedTouches[0].screenX;
   });
   lb.addEventListener('touchend', (e) => {
+    if (touchStartX === null) return;
     const dx = e.changedTouches[0].screenX - touchStartX;
     if (Math.abs(dx) > 50) navigate(dx < 0 ? 1 : -1);
   });

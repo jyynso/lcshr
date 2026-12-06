@@ -1,8 +1,10 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 	<head>
 		<meta charset="UTF-8">
-		<link rel="stylesheet" href="/_assets/style.css">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<script>document.documentElement.dataset.theme = localStorage.getItem('theme') || 'dark'</script>
+		<link rel="stylesheet" href="/__lcshr/assets/style.css">
 		<title>{{.Title}}</title>
 	</head>
 	<body>
@@ -19,7 +21,7 @@
 					<a href="?sort=name" class="{{if eq .Sort "name"}}active{{end}}">Name</a>
 					<a href="?sort=date" class="{{if eq .Sort "date"}}active{{end}}">Date</a>
 					<a href="?sort=size" class="{{if eq .Sort "size"}}active{{end}}">Size</a>
-					<p>|</p>
+					<span>|</span>
 					<button id="theme-toggle" class="theme-btn" onclick="toggleTheme()"></button>
 			</div>
 		</header>
@@ -32,9 +34,9 @@
 						<svg viewBox="0 0 24 24" class="icon" fill="var(--folder)"><path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>
 					</a>
 				{{else if $f.IsImage}}
-					<img src="{{urlenc $f.Name}}" loading="lazy" onclick="openLightbox('{{$f.Name}}')">
+					<img src="{{urlenc $f.Name}}" alt="{{$f.Name}}" loading="lazy" onclick="openLightbox('{{$f.Name}}')">
 				{{else if $f.IsVideo}}
-					<img src="/thumbs/{{if $.CurrentPath}}{{$.CurrentPath}}/{{end}}{{urlenc $f.Name}}.jpg" loading="lazy" onclick="openLightbox('{{$f.Name}}')">
+					<img src="/__lcshr/thumbs/{{if $.CurrentPath}}{{$.CurrentPath}}/{{end}}{{urlenc $f.Name}}.jpg" alt="{{$f.Name}}" loading="lazy" onclick="openLightbox('{{$f.Name}}')">
 				{{else}}
 					<a href="{{urlenc $f.Name}}">
 						<svg viewBox="0 0 24 24" class="icon" fill="var(--text-dim)"><path d="M6 2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm8 1.5V8h4.5L14 3.5z"/></svg>
@@ -53,10 +55,10 @@
 			<div class="nav next" onclick="navigate(1)">&#10095;</div>
 			<span class="name" id="lightbox-name"></span>
 		</div>
-	</body>
 
-	<script>
-		const items = {{.ItemsJSON}};	
-	</script>
-	<script src="/_assets/script.js"></script>
+		<script>
+			const items = {{.ItemsJSON}};
+		</script>
+		<script src="/__lcshr/assets/script.js"></script>
+	</body>
 </html>
