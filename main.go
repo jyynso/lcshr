@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"flag"
+	"fmt"
 	"html/template"
 	"log"
 	"net"
@@ -11,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -138,27 +142,61 @@ func handler(root string) http.HandlerFunc {
 
 func thumbHandler(root, thumbDir string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		name := strings.TrimPrefix(r.URL.Path, "/thumbs/")
-		videoPath := filepath.Join(root, strings.TrimSuffix(name, ".jpg"))
-		thumbPath := filepath.Join(thumbDir, name)
+		rel := strings.TrimPrefix(r.URL.Path, "/thumbs/")
+		src := strings.TrimSuffix(rel, ".jpg")
+		if src == rel || strings.ContainsRune(rel, '\\') ||
+			!videoExts[strings.ToLower(path.Ext(src))] {
+			http.NotFound(w, r)
+			return
+		}
+		// path.Clean on a rooted path can never climb above "/"
+		videoPath := filepath.Join(root, filepath.FromSlash(path.Clean("/"+src)))
+		thumbPath := filepath.Join(thumbDir, filepath.FromSlash(path.Clean("/"+rel)))
 
-		if _, err := os.Stat(thumbPath); os.IsNotExist(err) {
-			os.MkdirAll(filepath.Dir(thumbPath), 0755)
-
-			thumbSem <- struct{}{}
-			defer func() { <-thumbSem }()
-
-			cmd := exec.Command("ffmpeg", "-ss", "00:00:01", "-i", videoPath,
-				"-frames:v", "1", "-vf", "scale=320:-1", "-y", thumbPath)
-			out, err := cmd.CombinedOutput()
-			if err != nil {
-				log.Printf("ffmpeg failed for %s: %v\n%s", videoPath, err, out)
-				http.Error(w, "thumb generation failed", 500)
+		if _, err := os.Stat(videoPath); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if _, err := os.Stat(thumbPath); err != nil {
+			select {
+			case thumbSem <- struct{}{}:
+				defer func() { <-thumbSem }()
+			case <-r.Context().Done():
 				return
+			}
+			if _, err := os.Stat(thumbPath); err != nil { // someone else finished it
+				if err := makeThumb(r.Context(), videoPath, thumbPath); err != nil {
+					log.Printf("thumb %s: %v", videoPath, err)
+					http.Error(w, "thumb failed", http.StatusInternalServerError)
+					return
+				}
 			}
 		}
 		http.ServeFile(w, r, thumbPath)
 	}
+}
+
+func makeThumb(ctx context.Context, src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	tmp := dst + ".tmp.jpg" // ffmpeg infers format from the extension
+	defer os.Remove(tmp)
+
+	for _, ss := range []string{"1", "0"} { // 0 = fallback for clips under 1 s
+		out, err := exec.CommandContext(ctx, "ffmpeg", "-ss", ss, "-i", src,
+			"-frames:v", "1", "-vf", "scale=320:-1", "-y", tmp).CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("%w: %s", err, out)
+		}
+		if _, err := os.Stat(tmp); err == nil {
+			return os.Rename(tmp, dst)
+		}
+	}
+	return errors.New("ffmpeg produced no frame")
 }
 
 func lanIPs() []string {
