@@ -221,7 +221,13 @@ func main() {
 	showHidden := flag.Bool("hidden", false, "show dotfiles and dot-folders")
 	flag.Parse()
 
-	absDir, _ := filepath.Abs(*dir)
+	absDir, err := filepath.Abs(*dir)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if st, err := os.Stat(absDir); err != nil || !st.IsDir() {
+		log.Fatalf("not a folder: %s", absDir)
+	}
 	assetsSub, err := fs.Sub(assetFS, "_assets")
 	if err != nil {
 		log.Fatal(err)
