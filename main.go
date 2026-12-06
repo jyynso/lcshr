@@ -223,6 +223,7 @@ func main() {
 	dir := flag.String("dir", ".", "folder to serve")
 	port := flag.String("port", "8080", "port to listen on")
 	showHidden := flag.Bool("hidden", false, "show dotfiles and dot-folders")
+	noQR := flag.Bool("noqr", false, "do not print a QR code for the network URL")
 	flag.Parse()
 
 	absDir, err := filepath.Abs(*dir)
@@ -247,6 +248,11 @@ func main() {
 	log.Printf("Local:   http://localhost:%s", *port)
 	for _, ip := range lanIPs() {
 		log.Printf("Network: http://%s:%s", ip, *port)
+	}
+	if !*noQR {
+		if ip := primaryIP(lanIPs()); ip != "" {
+			printQR("http://" + ip + ":" + *port)
+		}
 	}
 
 	srv := &http.Server{
