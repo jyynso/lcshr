@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"html/template"
 	"io/fs"
 	"log"
@@ -16,7 +17,10 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -224,6 +228,8 @@ func main() {
 	port := flag.String("port", "8080", "port to listen on")
 	showHidden := flag.Bool("hidden", false, "show dotfiles and dot-folders")
 	noQR := flag.Bool("noqr", false, "do not print a QR code for the network URL")
+	verbose := flag.Bool("verbose", false, "show internal asset and thumbnail requests")
+	flag.BoolVar(verbose, "v", false, "show internal asset and thumbnail requests")
 	flag.Parse()
 
 	absDir, err := filepath.Abs(*dir)
@@ -243,36 +249,321 @@ func main() {
 	mux.Handle("/__lcshr/assets/", http.StripPrefix("/__lcshr/assets/", http.FileServer(http.FS(assetsSub))))
 	mux.HandleFunc("/__lcshr/thumbs/", thumbHandler(absDir, filepath.Join(absDir, ".thumbs")))
 
-	addr := "0.0.0.0:" + *port
-	log.Printf("Serving %s", absDir)
-	log.Printf("Local:   http://localhost:%s", *port)
-	for _, ip := range lanIPs() {
-		log.Printf("Network: http://%s:%s", ip, *port)
+	colors := terminalColorsEnabled()
+	ips := lanIPs()
+	networkURL := "unavailable"
+	if ip := primaryIP(ips); ip != "" {
+		networkURL = "http://" + ip + ":" + *port
 	}
-	if !*noQR {
-		if ip := primaryIP(lanIPs()); ip != "" {
-			printQR("http://" + ip + ":" + *port)
-		}
+	sharing := "unavailable"
+	if count, size, err := sharingSummary(absDir, *showHidden); err != nil {
+		log.Printf("cannot summarize shared directory: %v", err)
+	} else {
+		sharing = fmt.Sprintf("%d items · %s", count, formatSize(size))
 	}
+	localURL := "http://localhost:" + *port
+	qr := ""
+	if !*noQR && networkURL != "unavailable" {
+		qr = qrText(networkURL, colors)
+	}
+	activityWidth := terminalWidth()
+	if qr == "" {
+		printStartupCard(absDir, networkURL, localURL, sharing, colors)
+	} else if width, ok := printDashboard(absDir, networkURL, localURL, sharing, qr, activityWidth, colors); ok {
+		activityWidth = width
+	} else {
+		printStartupCard(absDir, networkURL, localURL, sharing, colors)
+		fmt.Println()
+		printQR(qr, colors)
+	}
+	printActivityHeader(colors, activityWidth)
 
+	addr := "0.0.0.0:" + *port
+
+	var served atomic.Int64
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           logged(mux),
+		Handler:           logged(mux, *verbose, colors, &served),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	done := make(chan struct{})
+	shutdownErr := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		srv.Shutdown(sctx)
-		close(done)
+		shutdownErr <- srv.Shutdown(sctx)
 	}()
 	if err := srv.ListenAndServe(); err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
-	<-done
+	if err := <-shutdownErr; err != nil {
+		log.Printf("Server shutdown failed: %v", err)
+	}
+	fmt.Fprintf(os.Stderr, "Stopped · served %d requests\n", served.Load())
+}
+
+func printStartupCard(dir, networkURL, localURL, sharing string, colors bool) {
+	const labelWidth = 10
+	header := "lcshr · local share"
+	badge := "● live"
+	rows := [][2]string{
+		{"Directory", dir},
+		{"Network", networkURL},
+		{"Local", localURL},
+		{"Sharing", sharing},
+	}
+	headerWidth := len([]rune(header)) + len([]rune(badge)) + 1
+	width := headerWidth
+	for _, row := range rows {
+		if rowWidth := labelWidth + 2 + len([]rune(row[1])); rowWidth > width {
+			width = rowWidth
+		}
+	}
+	border := func(left, fill, right string) string {
+		return left + strings.Repeat(fill, width+2) + right
+	}
+	fmt.Println(style("dim", border("┌", "─", "┐"), colors))
+	fmt.Printf("%s %s%s%s %s\n",
+		style("dim", "│", colors),
+		style("amber", header, colors),
+		strings.Repeat(" ", width-headerWidth+1),
+		style("green", badge, colors),
+		style("dim", "│", colors),
+	)
+	for _, row := range rows {
+		label := fmt.Sprintf("%-*s", labelWidth, row[0])
+		value := row[1]
+		valueColor := ""
+		if row[0] == "Network" {
+			valueColor = "amber"
+		} else if row[0] == "Local" {
+			valueColor = "dim"
+		}
+		contentWidth := labelWidth + 2 + len([]rune(value))
+		fmt.Printf("%s %s%s%s %s\n",
+			style("dim", "│", colors),
+			style("dim", label+": ", colors),
+			style(valueColor, value, colors),
+			strings.Repeat(" ", width-contentWidth),
+			style("dim", "│", colors),
+		)
+	}
+	fmt.Println(style("dim", border("└", "─", "┘"), colors))
+	fmt.Println(style("dim", "Ctrl+C to stop · -v for verbose", colors))
+}
+
+type dashboardLine struct {
+	prefix      string
+	value       string
+	prefixColor string
+	valueColor  string
+}
+
+func (line dashboardLine) width() int {
+	return len([]rune(line.prefix)) + len([]rune(line.value))
+}
+
+func (line dashboardLine) render(width int, colors bool) string {
+	padding := width - line.width()
+	if padding < 0 {
+		padding = 0
+	}
+	return style(line.prefixColor, line.prefix, colors) +
+		style(line.valueColor, line.value, colors) +
+		strings.Repeat(" ", padding)
+}
+
+func printDashboard(dir, networkURL, localURL, sharing, qr string, terminalWidth int, colors bool) (int, bool) {
+	const labelWidth = 11
+	row := func(label, value, valueColor string) dashboardLine {
+		return dashboardLine{
+			prefix:      "  " + fmt.Sprintf("%-*s ", labelWidth, label),
+			value:       value,
+			prefixColor: "dim",
+			valueColor:  valueColor,
+		}
+	}
+	leftRows := []dashboardLine{
+		{prefix: "  ", value: "lcshr · local share", valueColor: "amber"},
+		row("Directory", dir, ""),
+		row("Network", networkURL, "amber"),
+		row("Local", localURL, "dim"),
+		row("Sharing", sharing, ""),
+		{value: "  Ctrl+C to stop · -v for verbose", valueColor: "dim"},
+	}
+	leftWidth := 0
+	badge := "● live"
+	for i, line := range leftRows {
+		lineWidth := line.width()
+		if i == 0 {
+			lineWidth += len([]rune(badge)) + 1
+		}
+		if lineWidth > leftWidth {
+			leftWidth = lineWidth
+		}
+	}
+	leftWidth += 2
+
+	qrLines := strings.Split(strings.TrimRight(qr, "\r\n"), "\n")
+	qrWidth := 0
+	for _, line := range qrLines {
+		if width := len([]rune(line)); width > qrWidth {
+			qrWidth = width
+		}
+	}
+	gap := 2
+	gridWidth := leftWidth + 2 + gap + qrWidth
+	if terminalWidth < 88 || gridWidth > terminalWidth {
+		return gridWidth, false
+	}
+
+	leftTop := "╭" + strings.Repeat("─", leftWidth) + "╮"
+	leftDivider := "├" + strings.Repeat("─", leftWidth) + "┤"
+	leftBottom := "╰" + strings.Repeat("─", leftWidth) + "╯"
+	leftCard := []string{
+		style("dim", leftTop, colors),
+		style("dim", "│", colors) + renderDashboardHeader(leftRows[0], leftWidth, badge, colors) + style("dim", "│", colors),
+		style("dim", leftDivider, colors),
+	}
+	details := leftRows[1 : len(leftRows)-1]
+	bodyHeight := max(len(details), len(qrLines)-6)
+	for i := 0; i < bodyHeight; i++ {
+		leftLine := dashboardLine{}
+		if i < len(details) {
+			leftLine = details[i]
+		}
+		leftCard = append(leftCard, style("dim", "│", colors)+leftLine.render(leftWidth, colors)+style("dim", "│", colors))
+	}
+	leftCard = append(leftCard,
+		style("dim", leftDivider, colors),
+		style("dim", "│", colors)+leftRows[len(leftRows)-1].render(leftWidth, colors)+style("dim", "│", colors),
+		style("dim", leftBottom, colors),
+	)
+	qrOffset := (len(leftCard) - len(qrLines)) / 2
+	for i := range leftCard {
+		line := leftCard[i] + strings.Repeat(" ", gap)
+		qrRow := i - qrOffset
+		if qrRow >= 0 && qrRow < len(qrLines) {
+			line += renderQRLine(qrLines[qrRow], colors)
+		} else {
+			line += blankQRLine(qrWidth, colors)
+		}
+		fmt.Println(line)
+	}
+	return gridWidth, true
+}
+
+func renderDashboardHeader(line dashboardLine, width int, badge string, colors bool) string {
+	gap := width - line.width() - len([]rune(badge)) - 2
+	return style(line.prefixColor, line.prefix, colors) +
+		style(line.valueColor, line.value, colors) +
+		strings.Repeat(" ", gap) +
+		style("green", badge, colors) +
+		"  "
+}
+
+func renderQRLine(line string, colors bool) string {
+	if colors {
+		return "\x1b[7m" + line + "\x1b[27m"
+	}
+	return line
+}
+
+func blankQRLine(width int, colors bool) string {
+	if colors {
+		return renderQRLine(strings.Repeat(" ", width), true)
+	}
+	return strings.Repeat("█", width)
+}
+
+func printQR(qr string, colors bool) {
+	for _, line := range strings.Split(qr, "\n") {
+		fmt.Println(renderQRLine(line, colors))
+	}
+}
+
+func printActivityHeader(colors bool, width int) {
+	const label = "  Activity "
+	line := label + strings.Repeat("─", max(0, width-len([]rune(label))))
+	fmt.Fprintln(os.Stderr)
+	fmt.Fprintln(os.Stderr, style("dim", line, colors))
+}
+
+func style(color, text string, enabled bool) string {
+	if !enabled || color == "" {
+		return text
+	}
+	code := map[string]string{"dim": "2", "amber": "33", "green": "32", "red": "31"}[color]
+	if code == "" {
+		return text
+	}
+	return "\x1b[" + code + "m" + text + "\x1b[0m"
+}
+
+func terminalColorsEnabled() bool {
+	if _, disabled := os.LookupEnv("NO_COLOR"); disabled {
+		return false
+	}
+	info, err := os.Stdout.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0 && enableANSI(os.Stdout)
+}
+
+func terminalWidth() int {
+	info, err := os.Stdout.Stat()
+	if err != nil || info.Mode()&os.ModeCharDevice == 0 {
+		return 80
+	}
+	if width, err := strconv.Atoi(os.Getenv("COLUMNS")); err == nil && width > 0 {
+		return width
+	}
+	return consoleWidth()
+}
+
+func sharingSummary(root string, showHidden bool) (int64, int64, error) {
+	var count, size int64
+	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if path == root {
+			return nil
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if !showHidden && hidden(filepath.ToSlash(relative)) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() {
+			count++
+			size += info.Size()
+		}
+		return nil
+	})
+	return count, size, err
+}
+
+func formatSize(size int64) string {
+	units := []string{"B", "KB", "MB", "GB", "TB"}
+	value := float64(size)
+	unit := 0
+	for value >= 1024 && unit < len(units)-1 {
+		value /= 1024
+		unit++
+	}
+	if unit == 0 {
+		return fmt.Sprintf("%d %s", size, units[unit])
+	}
+	return fmt.Sprintf("%.2f %s", value, units[unit])
 }

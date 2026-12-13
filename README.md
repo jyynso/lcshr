@@ -27,9 +27,10 @@ In progress, built as a learning project.
 | `-port` | `8080` | Port to listen on |
 | `-hidden` | off | Show dotfiles and dot-folders (hidden by default) |
 | `-noqr` | off | Do not print the QR code at startup |
+| `-v`, `--verbose` | off | Show internal asset and thumbnail requests |
 
 ## Output
-The server prints one line per request (client IP, method, path, status, bytes sent, time taken) and, at startup, a QR code for the network address so a phone on the same network can open the site. Use `-noqr` to turn the QR code off.
+The server prints aligned request logs, suppressing internal asset and thumbnail requests unless `-v` or `--verbose` is set. At startup it displays the served directory and network URLs, plus a QR code for the network address so a phone on the same network can open the site. Use `-noqr` to turn the QR code off.
 
 ## Requirements
 - Go (to build). The first build downloads one dependency (go-qrcode), so it needs internet access once.
