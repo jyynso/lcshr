@@ -46,6 +46,8 @@ var assetFS embed.FS
 
 var tmpl = template.Must(template.New("index").Funcs(template.FuncMap{
 	"urlenc": url.PathEscape,
+	"size":   formatSize,
+	"date":   func(t time.Time) string { return t.Format("2 Jan 2006") },
 }).Parse(tmpltHTML))
 
 var imageExts = map[string]bool{
@@ -184,8 +186,27 @@ func handler(root string, showHidden bool) http.HandlerFunc {
 func thumbHandler(root, thumbDir string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, "/__lcshr/thumbs/")
-		videoPath := filepath.Join(root, strings.TrimSuffix(name, ".jpg"))
-		thumbPath := filepath.Join(thumbDir, name)
+		if name == r.URL.Path || strings.Contains(name, `\`) || !strings.HasSuffix(name, ".jpg") {
+			http.NotFound(w, r)
+			return
+		}
+		for _, part := range strings.Split(name, "/") {
+			if part == "" || part == "." || part == ".." {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		videoPath := filepath.Join(root, filepath.FromSlash(strings.TrimSuffix(name, ".jpg")))
+		ext := strings.ToLower(filepath.Ext(videoPath))
+		if !imageExts[ext] && !videoExts[ext] {
+			http.NotFound(w, r)
+			return
+		}
+		if info, err := os.Stat(videoPath); err != nil || !info.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return
+		}
+		thumbPath := filepath.Join(thumbDir, filepath.FromSlash(name))
 
 		if _, err := os.Stat(thumbPath); os.IsNotExist(err) {
 			os.MkdirAll(filepath.Dir(thumbPath), 0755)

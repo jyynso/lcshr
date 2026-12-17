@@ -12,6 +12,20 @@
     try { localStorage.setItem('theme', t); } catch (e) {}
   };
 
+  // view: grid or list (icon swaps in CSS, choice is remembered)
+  const viewBtn = $('view');
+  const syncView = () => {
+    viewBtn.setAttribute('aria-label',
+      root.dataset.view === 'list' ? 'Switch to grid view' : 'Switch to list view');
+  };
+  syncView();
+  viewBtn.onclick = () => {
+    const v = root.dataset.view === 'list' ? 'grid' : 'list';
+    root.dataset.view = v;
+    syncView();
+    try { localStorage.setItem('view', v); } catch (e) {}
+  };
+
   // show the current folder at the end of long breadcrumbs
   const crumbs = document.querySelector('.crumbs');
   crumbs.scrollLeft = crumbs.scrollWidth;
